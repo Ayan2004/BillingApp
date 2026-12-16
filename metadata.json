@@ -1,0 +1,6 @@
+{
+  "name": "TallyBill Studio",
+  "description": "TallyPrime-style A4 Tax Invoice builder and customizable billing studio with localStorage and cookie persistence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
