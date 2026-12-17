@@ -1,6 +1,7 @@
 import { RotateCcw, X } from 'lucide-react';
 import type { FontScale, NumberSystem, PrintConfig } from '../types/billing';
 import { DEFAULT_PRINT_CONFIG } from '../utils/defaults';
+import { useConfirm } from './ConfirmDialog';
 
 interface PrintConfigDrawerProps {
   isOpen: boolean;
@@ -35,6 +36,7 @@ export function PrintConfigDrawer({
   onChange,
   onClose,
 }: PrintConfigDrawerProps) {
+  const confirm = useConfirm();
   if (!isOpen) return null;
 
   const setField = <K extends keyof PrintConfig>(key: K, val: PrintConfig[K]) => {
@@ -85,6 +87,17 @@ export function PrintConfigDrawer({
     }
   };
 
+  const handleResetDefault = async () => {
+    const ok = await confirm({
+      title: 'Reset Print Configuration?',
+      description: 'Reset all F12 print layout toggles, columns, and margins back to TallyPrime defaults?',
+      confirmLabel: 'Reset Default',
+      variant: 'danger',
+    });
+    if (!ok) return;
+    applyPreset('full');
+  };
+
   return (
     <>
       <div
@@ -121,7 +134,7 @@ export function PrintConfigDrawer({
           <span className="text-xs font-medium text-slate-600">Layout Presets</span>
           <button
             type="button"
-            onClick={() => applyPreset('full')}
+            onClick={() => void handleResetDefault()}
             className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-800 cursor-pointer"
           >
             <RotateCcw className="h-3 w-3" aria-hidden="true" />

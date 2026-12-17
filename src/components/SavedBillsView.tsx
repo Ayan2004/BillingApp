@@ -20,6 +20,7 @@ import {
   parseBackupJson,
   type FullBackupPayload,
 } from '../utils/storage';
+import { useConfirm } from './ConfirmDialog';
 
 interface SavedBillsViewProps {
   invoices: Invoice[];
@@ -52,6 +53,7 @@ export function SavedBillsView({
   onImportBackup,
   onCreateNew,
 }: SavedBillsViewProps) {
+  const confirm = useConfirm();
   const [query, setQuery] = useState('');
   const [importMessage, setImportMessage] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -92,6 +94,16 @@ export function SavedBillsView({
       if (!parsed) {
         setImportMessage('Invalid backup file format.');
       } else {
+        const ok = await confirm({
+          title: 'Restore JSON Backup?',
+          description: `This will replace your current Cloud Firestore records with ${parsed.invoices.length} bills and ${parsed.customers.length} customers from "${file.name}".`,
+          confirmLabel: 'Restore Backup',
+          variant: 'danger',
+        });
+        if (!ok) {
+          e.target.value = '';
+          return;
+        }
         await onImportBackup(parsed);
         setImportMessage(
           `Restored ${parsed.invoices.length} bills and ${parsed.customers.length} customers to Cloud Firestore.`

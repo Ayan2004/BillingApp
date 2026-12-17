@@ -17,6 +17,7 @@ import type {
   TaxMode,
 } from '../types/billing';
 import { computeInvoiceTotals, formatMoney } from '../utils/calculations';
+import { useConfirm } from './ConfirmDialog';
 
 interface InvoiceEditorProps {
   invoice: Invoice;
@@ -24,7 +25,7 @@ interface InvoiceEditorProps {
   company: CompanyProfile;
   config: PrintConfig;
   onChange: (next: Invoice) => void;
-  onSaveBuyerAsCustomer: (invoice: Invoice) => void;
+  onSaveBuyerAsCustomer: (invoice: Invoice) => Promise<boolean> | boolean | void;
 }
 
 export function InvoiceEditor({
@@ -35,6 +36,7 @@ export function InvoiceEditor({
   onChange,
   onSaveBuyerAsCustomer,
 }: InvoiceEditorProps) {
+  const confirm = useConfirm();
   const [showDispatch, setShowDispatch] = useState(false);
   const [showConsigneeSection, setShowConsigneeSection] = useState(
     !invoice.consigneeSameAsBuyer
@@ -142,11 +144,20 @@ export function InvoiceEditor({
     updateField('items', [...invoice.items, newItem]);
   };
 
-  const removeItem = (id: string) => {
+  const removeItem = async (item: LineItem, idx: number) => {
     if (invoice.items.length <= 1) return;
+    const ok = await confirm({
+      title: `Remove Item #${idx + 1}?`,
+      description: `Remove "${
+        item.description.trim() || 'Untitled item'
+      }" from this invoice?`,
+      confirmLabel: 'Remove Item',
+      variant: 'danger',
+    });
+    if (!ok) return;
     updateField(
       'items',
-      invoice.items.filter((it) => it.id !== id)
+      invoice.items.filter((it) => it.id !== item.id)
     );
   };
 
@@ -168,16 +179,26 @@ export function InvoiceEditor({
     );
   };
 
-  const removeCharge = (id: string) => {
+  const removeCharge = async (chg: AdditionalCharge) => {
+    const ok = await confirm({
+      title: 'Remove Additional Charge?',
+      description: `Remove "${
+        chg.label.trim() || 'this charge'
+      }" from this invoice?`,
+      confirmLabel: 'Remove Charge',
+      variant: 'danger',
+    });
+    if (!ok) return;
     updateField(
       'additionalCharges',
-      invoice.additionalCharges.filter((c) => c.id !== id)
+      invoice.additionalCharges.filter((c) => c.id !== chg.id)
     );
   };
 
-  const handleQuickSaveCustomer = () => {
+  const handleQuickSaveCustomer = async () => {
     if (!invoice.buyerName.trim()) return;
-    onSaveBuyerAsCustomer(invoice);
+    const saved = await onSaveBuyerAsCustomer(invoice);
+    if (saved === false) return;
     setSavedNotice('Buyer saved to Customers');
     setTimeout(() => setSavedNotice(''), 2500);
   };
@@ -311,7 +332,7 @@ export function InvoiceEditor({
             )}
             <button
               type="button"
-              onClick={handleQuickSaveCustomer}
+              onClick={() => void handleQuickSaveCustomer()}
               disabled={!invoice.buyerName.trim()}
               className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
             >
@@ -711,7 +732,7 @@ export function InvoiceEditor({
                   </span>
                   <button
                     type="button"
-                    onClick={() => removeItem(item.id)}
+                    onClick={() => void removeItem(item, idx)}
                     disabled={invoice.items.length <= 1}
                     aria-label={`Remove item ${idx + 1}`}
                     className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30 cursor-pointer"
@@ -899,7 +920,7 @@ export function InvoiceEditor({
                 </select>
                 <button
                   type="button"
-                  onClick={() => removeCharge(chg.id)}
+                  onClick={() => void removeCharge(chg)}
                   aria-label="Remove charge"
                   className="col-span-1 flex justify-center text-slate-400 hover:text-red-600 cursor-pointer"
                 >

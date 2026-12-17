@@ -6,6 +6,7 @@ import {
   INDIAN_STATES,
 } from '../data/indianStates';
 import type { Customer } from '../types/billing';
+import { useConfirm } from './ConfirmDialog';
 
 interface CustomersViewProps {
   customers: Customer[];
@@ -43,6 +44,7 @@ export function CustomersView({
   onDeleteCustomer,
   onBillCustomer,
 }: CustomersViewProps) {
+  const confirm = useConfirm();
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState<Customer | null>(null);
   const [formError, setFormError] = useState('');
@@ -63,7 +65,14 @@ export function CustomersView({
     setEditing(emptyCustomerForm());
   };
 
-  const handleEdit = (c: Customer) => {
+  const handleEdit = async (c: Customer) => {
+    const ok = await confirm({
+      title: `Edit Customer "${c.name}"?`,
+      description: `Open "${c.name}" to modify their billing, GSTIN, or shipping details?`,
+      confirmLabel: 'Edit Customer',
+      variant: 'primary',
+    });
+    if (!ok) return;
     setFormError('');
     setEditing({ ...c });
   };
@@ -400,7 +409,7 @@ export function CustomersView({
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleEdit(cust)}
+                        onClick={() => void handleEdit(cust)}
                         aria-label={`Edit ${cust.name}`}
                         className="rounded border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer"
                       >

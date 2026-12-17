@@ -6,6 +6,7 @@ import {
   INDIAN_STATES,
 } from '../data/indianStates';
 import type { CompanyProfile } from '../types/billing';
+import { useConfirm } from './ConfirmDialog';
 
 interface CompanyProfileViewProps {
   company: CompanyProfile;
@@ -15,6 +16,7 @@ interface CompanyProfileViewProps {
 const MAX_INLINE_IMAGE_BYTES = 400 * 1024;
 
 export function CompanyProfileView({ company, onSave }: CompanyProfileViewProps) {
+  const confirm = useConfirm();
   const [form, setForm] = useState<CompanyProfile>(company);
   const [savedFlag, setSavedFlag] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -60,8 +62,32 @@ export function CompanyProfileView({ company, onSave }: CompanyProfileViewProps)
     reader.readAsDataURL(file);
   };
 
+  const handleRemoveImage = async (
+    field: 'logoDataUrl' | 'signatureDataUrl',
+    label: string
+  ) => {
+    const ok = await confirm({
+      title: `Remove ${label}?`,
+      description: `Remove the uploaded ${label.toLowerCase()} from the company profile? Click Save Company Profile afterwards to update Cloud Firestore.`,
+      confirmLabel: 'Remove',
+      variant: 'danger',
+    });
+    if (!ok) return;
+    setForm((prev) => ({ ...prev, [field]: '' }));
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const ok = await confirm({
+      title: 'Save Company Profile Changes?',
+      description: `Update "${
+        form.name || 'Company Profile'
+      }" in Cloud Firestore? This updates the seller header and footer across your invoices.`,
+      confirmLabel: 'Save Changes',
+      variant: 'primary',
+    });
+    if (!ok) return;
+
     setErrorMsg('');
     setSaving(true);
     try {
@@ -377,7 +403,7 @@ export function CompanyProfileView({ company, onSave }: CompanyProfileViewProps)
                 {form.logoDataUrl && (
                   <button
                     type="button"
-                    onClick={() => setForm({ ...form, logoDataUrl: '' })}
+                    onClick={() => void handleRemoveImage('logoDataUrl', 'Company Logo')}
                     className="text-xs text-red-600 hover:underline cursor-pointer"
                   >
                     Remove
@@ -412,7 +438,7 @@ export function CompanyProfileView({ company, onSave }: CompanyProfileViewProps)
                 {form.signatureDataUrl && (
                   <button
                     type="button"
-                    onClick={() => setForm({ ...form, signatureDataUrl: '' })}
+                    onClick={() => void handleRemoveImage('signatureDataUrl', 'Digital Signature')}
                     className="text-xs text-red-600 hover:underline cursor-pointer"
                   >
                     Remove

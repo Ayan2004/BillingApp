@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { AuthGate } from './components/AuthGate';
 import { CompanyProfileView } from './components/CompanyProfileView';
+import { useConfirm } from './components/ConfirmDialog';
 import { CustomersView } from './components/CustomersView';
 import { InvoiceEditor } from './components/InvoiceEditor';
 import { PrintConfigDrawer } from './components/PrintConfigDrawer';
@@ -72,6 +73,7 @@ function formatAuthError(err: unknown): string {
 }
 
 export default function App() {
+  const confirm = useConfirm();
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [signingIn, setSigningIn] = useState(false);
@@ -265,6 +267,19 @@ export default function App() {
 
   const handleSaveCurrentBill = async () => {
     if (!user) return;
+    const isExisting = invoices.some((i) => i.id === draftInvoice.id);
+    if (isExisting) {
+      const ok = await confirm({
+        title: `Save Edits to ${draftInvoice.voucherNo || 'Invoice'}?`,
+        description: `This will update the existing saved invoice for ${
+          draftInvoice.buyerName || 'Walk-in Customer'
+        } in Cloud Firestore.`,
+        confirmLabel: 'Save Changes',
+        variant: 'primary',
+      });
+      if (!ok) return;
+    }
+
     const now = new Date().toISOString();
     const stamped: Invoice = { ...draftInvoice, updatedAt: now };
     setDraftInvoice(stamped);
@@ -294,7 +309,18 @@ export default function App() {
     }
   };
 
-  const handleNewInvoice = () => {
+  const handleNewInvoice = async () => {
+    if (hasUnsavedChanges) {
+      const ok = await confirm({
+        title: 'Discard Unsaved Changes?',
+        description: `You have unsaved edits on ${
+          draftInvoice.voucherNo || 'the current draft'
+        }. Start a new blank invoice anyway?`,
+        confirmLabel: 'Discard & Create New',
+        variant: 'danger',
+      });
+      if (!ok) return;
+    }
     const blank = createBlankInvoice(invoices, company.state, company.stateCode);
     setDraftInvoice(blank);
     setHasUnsavedChanges(true);
@@ -302,7 +328,23 @@ export default function App() {
     setMobileStudioPane('editor');
   };
 
-  const handleLoadInvoice = (inv: Invoice) => {
+  const handleLoadInvoice = async (inv: Invoice) => {
+    const ok = await confirm({
+      title: `Open Invoice ${inv.voucherNo} for Editing?`,
+      description: hasUnsavedChanges
+        ? `Your unsaved edits on ${
+            draftInvoice.voucherNo || 'the current draft'
+          } will be discarded. Load invoice ${inv.voucherNo} (${
+            inv.buyerName || 'Walk-in Customer'
+          }) into the editor?`
+        : `Load saved invoice ${inv.voucherNo} (${
+            inv.buyerName || 'Walk-in Customer'
+          }) into Invoice Studio for editing?`,
+      confirmLabel: 'Open for Edit',
+      variant: hasUnsavedChanges ? 'danger' : 'primary',
+    });
+    if (!ok) return;
+
     setDraftInvoice(inv);
     setHasUnsavedChanges(false);
     setActiveView('studio');
@@ -345,6 +387,17 @@ export default function App() {
 
   const handleDeleteInvoice = async (id: string) => {
     if (!user) return;
+    const target = invoices.find((i) => i.id === id);
+    const ok = await confirm({
+      title: `Delete Invoice ${target?.voucherNo || ''}?`,
+      description: `This will permanently delete the invoice for ${
+        target?.buyerName || 'Walk-in Customer'
+      } from Cloud Firestore.`,
+      confirmLabel: 'Delete Bill',
+      variant: 'danger',
+    });
+    if (!ok) return;
+
     const remaining = invoices.filter((i) => i.id !== id);
     setInvoices(remaining);
     let nextActiveId: string | null = draftInvoice.id;
@@ -398,10 +451,22 @@ export default function App() {
 
   const handleDeleteCustomer = async (id: string) => {
     if (!user) return;
+    const target = customers.find((c) => c.id === id);
+    const ok = await confirm({
+      title: 'Delete Customer?',
+      description: `Permanently remove "${
+        target?.name || 'this customer'
+      }" from your Cloud Firestore party ledgers?`,
+      confirmLabel: 'Delete Customer',
+      variant: 'danger',
+    });
+    if (!ok) return;
+
     setCustomers((prev) => prev.filter((c) => c.id !== id));
     try {
       await deleteCustomerDoc(user.uid, id);
       setSyncError('');
+      showToast('Customer deleted from Cloud Firestore');
     } catch (err) {
       setSyncError(
         err instanceof Error ? err.message : 'Failed to delete customer from Cloud Firestore.'
@@ -409,7 +474,7 @@ export default function App() {
     }
   };
 
-  const handleSaveBuyerAsCustomer = (inv: Invoice) => {
+  const handleSaveBuyerAsCustomer = async (inv: Invoice): Promise<boolean> => {
     const now = new Date().toISOString();
     const existing = customers.find(
       (c) =>
@@ -417,6 +482,16 @@ export default function App() {
         (inv.buyerGstin && c.gstin === inv.buyerGstin) ||
         c.name.toLowerCase() === inv.buyerName.trim().toLowerCase()
     );
+    if (existing) {
+      const ok = await confirm({
+        title: `Update Customer "${existing.name}"?`,
+        description: `Overwrite the saved details for "${existing.name}" in Cloud Firestore with the buyer information from this invoice?`,
+        confirmLabel: 'Update Customer',
+        variant: 'primary',
+      });
+      if (!ok) return false;
+    }
+
     const custRecord: Customer = {
       id: existing?.id ?? `cust-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       name: inv.buyerName.trim(),
@@ -438,9 +513,21 @@ export default function App() {
     };
     void handleSaveCustomer(custRecord);
     setDraftInvoice((prev) => ({ ...prev, customerId: custRecord.id }));
+    return true;
   };
 
-  const handleBillCustomer = (cust: Customer) => {
+  const handleBillCustomer = async (cust: Customer) => {
+    if (hasUnsavedChanges) {
+      const ok = await confirm({
+        title: 'Discard Unsaved Changes?',
+        description: `You have unsaved edits on ${
+          draftInvoice.voucherNo || 'the current draft'
+        }. Start a new invoice for "${cust.name}" anyway?`,
+        confirmLabel: 'Discard & Continue',
+        variant: 'danger',
+      });
+      if (!ok) return;
+    }
     const blank = createBlankInvoice(invoices, company.state, company.stateCode);
     const populated: Invoice = {
       ...blank,
@@ -579,7 +666,7 @@ export default function App() {
           setIsConfigOpen(false);
           setActiveView(view);
         }}
-        onNewInvoice={handleNewInvoice}
+        onNewInvoice={() => void handleNewInvoice()}
         savedBillsCount={invoices.length}
         customersCount={customers.length}
         userEmail={user.email || ''}
@@ -757,13 +844,13 @@ export default function App() {
             customers={customers}
             config={printConfig}
             syncStatusLabel={registerSyncLabel}
-            onLoadInvoice={handleLoadInvoice}
+            onLoadInvoice={(inv) => void handleLoadInvoice(inv)}
             onDuplicateInvoice={(inv) => void handleDuplicateInvoice(inv)}
             onDeleteInvoice={(id) => void handleDeleteInvoice(id)}
             onDownloadPdf={handleDownloadPdf}
             onPrintInvoice={handlePrintInvoice}
             onImportBackup={handleImportBackup}
-            onCreateNew={handleNewInvoice}
+            onCreateNew={() => void handleNewInvoice()}
           />
         </main>
       )}
@@ -774,7 +861,7 @@ export default function App() {
             customers={customers}
             onSaveCustomer={(c) => void handleSaveCustomer(c)}
             onDeleteCustomer={(id) => void handleDeleteCustomer(id)}
-            onBillCustomer={handleBillCustomer}
+            onBillCustomer={(cust) => void handleBillCustomer(cust)}
           />
         </main>
       )}
