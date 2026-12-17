@@ -1,4 +1,4 @@
-import { Plus } from 'lucide-react';
+import { Cloud, LogOut, Plus } from 'lucide-react';
 import type { AppView } from '../types/billing';
 
 interface TopBarProps {
@@ -7,6 +7,10 @@ interface TopBarProps {
   onNewInvoice: () => void;
   savedBillsCount: number;
   customersCount: number;
+  userEmail: string;
+  userName?: string | null;
+  syncStatusLabel?: string;
+  onSignOut: () => void;
 }
 
 export function TopBar({
@@ -15,6 +19,10 @@ export function TopBar({
   onNewInvoice,
   savedBillsCount,
   customersCount,
+  userEmail,
+  userName,
+  syncStatusLabel = 'Firestore Live',
+  onSignOut,
 }: TopBarProps) {
   const navItems: { id: AppView; label: string }[] = [
     { id: 'studio', label: 'Invoice Studio' },
@@ -25,7 +33,7 @@ export function TopBar({
 
   return (
     <header className="no-print md:sticky md:top-0 z-30 border-b border-slate-200 bg-white">
-      <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-y-2.5 gap-x-6 px-4 sm:px-6 py-3">
+      <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-y-2.5 gap-x-4 px-4 sm:px-6 py-3">
         <button
           type="button"
           onClick={() => onSelectView('studio')}
@@ -34,7 +42,33 @@ export function TopBar({
           TallyBill Studio
         </button>
 
-        <div className="order-2 md:order-3 shrink-0">
+        <div className="order-2 md:order-3 flex items-center gap-2 shrink-0">
+          <span
+            title={`Signed in as ${userEmail}`}
+            className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 whitespace-nowrap"
+          >
+            <Cloud className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+            <span>{syncStatusLabel}</span>
+          </span>
+
+          <span
+            title={userEmail}
+            className="hidden xl:inline-block max-w-[170px] truncate text-xs text-slate-600"
+          >
+            {userName || userEmail}
+          </span>
+
+          <button
+            type="button"
+            onClick={onSignOut}
+            title={`Sign out (${userEmail})`}
+            aria-label={`Sign out (${userEmail})`}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+          >
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Sign out</span>
+          </button>
+
           <button
             type="button"
             onClick={onNewInvoice}

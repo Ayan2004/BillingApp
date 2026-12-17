@@ -1,13 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  AlertCircle,
   Check,
   Download,
   Eye,
   FileEdit,
+  Loader2,
   Printer,
   Save,
   SlidersHorizontal,
 } from 'lucide-react';
+import { AuthGate } from './components/AuthGate';
 import { CompanyProfileView } from './components/CompanyProfileView';
 import { CustomersView } from './components/CustomersView';
 import { InvoiceEditor } from './components/InvoiceEditor';
@@ -15,6 +24,7 @@ import { PrintConfigDrawer } from './components/PrintConfigDrawer';
 import { SavedBillsView } from './components/SavedBillsView';
 import { TallyInvoicePreview } from './components/TallyInvoicePreview';
 import { TopBar } from './components/TopBar';
+import { auth, googleProvider } from './firebase/config';
 import type {
   AppView,
   CompanyProfile,
@@ -22,62 +32,215 @@ import type {
   Invoice,
   PrintConfig,
 } from './types/billing';
-import { createBlankInvoice, generateNextVoucherNo } from './utils/defaults';
+import {
+  createBlankInvoice,
+  DEFAULT_COMPANY_PROFILE,
+  DEFAULT_PRINT_CONFIG,
+  generateNextVoucherNo,
+} from './utils/defaults';
+import {
+  deleteCustomerDoc,
+  deleteInvoiceDoc,
+  ensureUserWorkspaceInitialized,
+  importFullBackupToFirestore,
+  mergeLegacyLocalBackupToFirestore,
+  saveActiveInvoiceIdDoc,
+  saveCompanyProfileDoc,
+  saveCustomerDoc,
+  saveInvoiceDoc,
+  savePrintConfigDoc,
+  subscribeToUserBillingData,
+  type SyncMeta,
+} from './utils/firebaseDb';
 import { generateTallyA4Pdf } from './utils/pdfGenerator';
 import {
-  loadActiveInvoiceId,
-  loadCompanyProfile,
-  loadCustomers,
-  loadInvoices,
-  loadPrintConfig,
-  saveActiveInvoiceId,
-  saveCompanyProfile,
-  saveCustomers,
-  saveInvoices,
-  savePrintConfig,
+  hasMarkedLocalMigration,
+  readLegacyLocalBackup,
   type FullBackupPayload,
 } from './utils/storage';
 
-export default function App() {
-  const [activeView, setActiveView] = useState<AppView>('studio');
-  const [company, setCompany] = useState<CompanyProfile>(() => loadCompanyProfile());
-  const [printConfig, setPrintConfig] = useState<PrintConfig>(() => loadPrintConfig());
-  const [customers, setCustomers] = useState<Customer[]>(() => loadCustomers());
-  const [invoices, setInvoices] = useState<Invoice[]>(() => loadInvoices());
+function formatAuthError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : '';
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+      return 'Sign-in popup was closed before completing Google sign-in.';
+    case 'auth/popup-blocked':
+      return 'Browser blocked the Google sign-in popup. Allow popups for this site and try again.';
+    case 'auth/unauthorized-domain':
+      return 'This domain is not authorized in Firebase Authentication settings.';
+    default:
+      return err instanceof Error ? err.message : 'Google sign-in failed.';
+  }
+}
 
-  const [draftInvoice, setDraftInvoice] = useState<Invoice>(() => {
-    const all = loadInvoices();
-    const savedActiveId = loadActiveInvoiceId();
-    const matched = all.find((inv) => inv.id === savedActiveId) ?? all[0];
-    return matched ?? createBlankInvoice(all, company.state, company.stateCode);
+export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState('');
+
+  const [cloudReady, setCloudReady] = useState(false);
+  const [syncError, setSyncError] = useState('');
+  const [syncMeta, setSyncMeta] = useState<SyncMeta>({
+    fromCache: false,
+    hasPendingWrites: false,
   });
+
+  const [activeView, setActiveView] = useState<AppView>('studio');
+  const [company, setCompany] = useState<CompanyProfile>(DEFAULT_COMPANY_PROFILE);
+  const [printConfig, setPrintConfig] = useState<PrintConfig>(DEFAULT_PRINT_CONFIG);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [draftInvoice, setDraftInvoice] = useState<Invoice>(() =>
+    createBlankInvoice([], DEFAULT_COMPANY_PROFILE.state, DEFAULT_COMPANY_PROFILE.stateCode)
+  );
 
   const [isConfigOpen, setIsConfigOpen] = useState(false);
   const [zoomPercent, setZoomPercent] = useState(72);
   const [mobileStudioPane, setMobileStudioPane] = useState<'editor' | 'preview'>('editor');
   const [saveToast, setSaveToast] = useState('');
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [migratingLegacy, setMigratingLegacy] = useState(false);
+  const [legacyRefreshTick, setLegacyRefreshTick] = useState(0);
 
-  // Sync persistent stores whenever core collections change
-  useEffect(() => {
-    saveInvoices(invoices);
-  }, [invoices]);
+  const latestInvoicesRef = useRef<Invoice[]>([]);
+  const latestCompanyRef = useRef<CompanyProfile>(DEFAULT_COMPANY_PROFILE);
+  const latestActiveIdRef = useRef<string | null>(null);
+  const configSaveTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const signedOutLegacyBackup = useMemo(() => readLegacyLocalBackup(), []);
+  const unmigratedLegacyBackup = useMemo(() => {
+    void legacyRefreshTick;
+    if (!user || hasMarkedLocalMigration(user.uid)) {
+      return null;
+    }
+    return readLegacyLocalBackup();
+  }, [user, legacyRefreshTick]);
+
+  const showToast = (msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setSaveToast(msg);
+    toastTimerRef.current = window.setTimeout(() => {
+      setSaveToast('');
+      toastTimerRef.current = null;
+    }, 3200);
+  };
 
   useEffect(() => {
-    saveCustomers(customers);
-  }, [customers]);
+    const unsub = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthLoading(false);
+      if (!nextUser) {
+        setCloudReady(false);
+        setInvoices([]);
+        setCustomers([]);
+        setCompany(DEFAULT_COMPANY_PROFILE);
+        setPrintConfig(DEFAULT_PRINT_CONFIG);
+        setDraftInvoice(
+          createBlankInvoice([], DEFAULT_COMPANY_PROFILE.state, DEFAULT_COMPANY_PROFILE.stateCode)
+        );
+        setHasUnsavedChanges(false);
+      }
+    });
+    return () => unsub();
+  }, []);
 
   useEffect(() => {
-    saveCompanyProfile(company);
-  }, [company]);
+    if (!user) return;
+    let cancelled = false;
+    let unsubscribeData: (() => void) | null = null;
 
-  useEffect(() => {
-    savePrintConfig(printConfig);
-  }, [printConfig]);
+    setCloudReady(false);
+    setSyncError('');
+    latestInvoicesRef.current = [];
+    latestCompanyRef.current = DEFAULT_COMPANY_PROFILE;
+    latestActiveIdRef.current = null;
 
-  useEffect(() => {
-    saveActiveInvoiceId(draftInvoice.id);
-  }, [draftInvoice.id]);
+    const startSync = async () => {
+      try {
+        const initResult = await ensureUserWorkspaceInitialized(user.uid);
+        if (cancelled) return;
+
+        if (initResult.migratedFromLocalStorage) {
+          setLegacyRefreshTick((t) => t + 1);
+          showToast(
+            `Migrated ${initResult.migratedInvoicesCount} bills & ${initResult.migratedCustomersCount} customers to Cloud Firestore`
+          );
+        }
+
+        unsubscribeData = subscribeToUserBillingData(user.uid, {
+          onInvoices: (nextInvoices, meta) => {
+            if (cancelled) return;
+            latestInvoicesRef.current = nextInvoices;
+            setInvoices(nextInvoices);
+            setSyncMeta(meta);
+          },
+          onCustomers: (nextCustomers, meta) => {
+            if (cancelled) return;
+            setCustomers(nextCustomers);
+            setSyncMeta(meta);
+          },
+          onCompany: (nextCompany, meta) => {
+            if (cancelled) return;
+            latestCompanyRef.current = nextCompany;
+            setCompany(nextCompany);
+            setSyncMeta(meta);
+          },
+          onPrintConfig: (nextConfig, meta) => {
+            if (cancelled) return;
+            setPrintConfig(nextConfig);
+            setSyncMeta(meta);
+          },
+          onActiveInvoiceId: (nextId) => {
+            if (cancelled) return;
+            latestActiveIdRef.current = nextId;
+          },
+          onInitialSyncReady: () => {
+            if (cancelled) return;
+            const all = latestInvoicesRef.current;
+            const comp = latestCompanyRef.current;
+            const activeId = latestActiveIdRef.current;
+            const matched = all.find((inv) => inv.id === activeId) ?? all[0];
+            setDraftInvoice(
+              matched ?? createBlankInvoice(all, comp.state, comp.stateCode)
+            );
+            setHasUnsavedChanges(false);
+            setCloudReady(true);
+          },
+          onError: (err) => {
+            if (cancelled) return;
+            setSyncError(err.message || 'Could not sync with Cloud Firestore.');
+            setCloudReady(true);
+          },
+        });
+      } catch (err) {
+        if (cancelled) return;
+        setSyncError(
+          err instanceof Error
+            ? err.message
+            : 'Could not initialize your Firebase database.'
+        );
+        setCloudReady(true);
+      }
+    };
+
+    void startSync();
+
+    return () => {
+      cancelled = true;
+      if (unsubscribeData) unsubscribeData();
+      if (configSaveTimerRef.current !== null) {
+        window.clearTimeout(configSaveTimerRef.current);
+        configSaveTimerRef.current = null;
+      }
+    };
+  }, [user]);
 
   // Tally F12 shortcut to open/close Print Configuration
   useEffect(() => {
@@ -93,9 +256,29 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isConfigOpen]);
 
-  const showToast = (msg: string) => {
-    setSaveToast(msg);
-    setTimeout(() => setSaveToast(''), 2800);
+  const handleGoogleSignIn = async () => {
+    setAuthError('');
+    setSigningIn(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      setAuthError(formatAuthError(err));
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (configSaveTimerRef.current !== null && user) {
+      window.clearTimeout(configSaveTimerRef.current);
+      configSaveTimerRef.current = null;
+      try {
+        await savePrintConfigDoc(user.uid, printConfig);
+      } catch {
+        // ignore flush errors on sign out
+      }
+    }
+    await signOut(auth);
   };
 
   const handleDraftChange = (next: Invoice) => {
@@ -103,7 +286,8 @@ export default function App() {
     setHasUnsavedChanges(true);
   };
 
-  const handleSaveCurrentBill = () => {
+  const handleSaveCurrentBill = async () => {
+    if (!user) return;
     const now = new Date().toISOString();
     const stamped: Invoice = { ...draftInvoice, updatedAt: now };
     setDraftInvoice(stamped);
@@ -117,7 +301,20 @@ export default function App() {
       return [stamped, ...prev];
     });
     setHasUnsavedChanges(false);
-    showToast('Bill saved to LocalStorage & Cookies');
+
+    try {
+      await Promise.all([
+        saveInvoiceDoc(user.uid, stamped),
+        saveActiveInvoiceIdDoc(user.uid, stamped.id),
+      ]);
+      setSyncError('');
+      showToast('Bill saved to Cloud Firestore');
+    } catch (err) {
+      setHasUnsavedChanges(true);
+      setSyncError(
+        err instanceof Error ? err.message : 'Failed to save bill to Cloud Firestore.'
+      );
+    }
   };
 
   const handleNewInvoice = () => {
@@ -132,9 +329,15 @@ export default function App() {
     setDraftInvoice(inv);
     setHasUnsavedChanges(false);
     setActiveView('studio');
+    if (user) {
+      void saveActiveInvoiceIdDoc(user.uid, inv.id).catch((err) => {
+        setSyncError(err instanceof Error ? err.message : 'Failed to update active invoice.');
+      });
+    }
   };
 
-  const handleDuplicateInvoice = (inv: Invoice) => {
+  const handleDuplicateInvoice = async (inv: Invoice) => {
+    if (!user) return;
     const now = new Date().toISOString();
     const dup: Invoice = {
       ...inv,
@@ -148,22 +351,54 @@ export default function App() {
     setDraftInvoice(dup);
     setHasUnsavedChanges(false);
     setActiveView('studio');
-    showToast(`Duplicated as ${dup.voucherNo}`);
-  };
 
-  const handleDeleteInvoice = (id: string) => {
-    setInvoices((prev) => prev.filter((i) => i.id !== id));
-    if (draftInvoice.id === id) {
-      const remaining = invoices.filter((i) => i.id !== id);
-      if (remaining.length > 0) {
-        setDraftInvoice(remaining[0]);
-      } else {
-        setDraftInvoice(createBlankInvoice([], company.state, company.stateCode));
-      }
+    try {
+      await Promise.all([
+        saveInvoiceDoc(user.uid, dup),
+        saveActiveInvoiceIdDoc(user.uid, dup.id),
+      ]);
+      setSyncError('');
+      showToast(`Duplicated as ${dup.voucherNo}`);
+    } catch (err) {
+      setSyncError(
+        err instanceof Error ? err.message : 'Failed to duplicate invoice in Cloud Firestore.'
+      );
     }
   };
 
-  const handleSaveCustomer = (customer: Customer) => {
+  const handleDeleteInvoice = async (id: string) => {
+    if (!user) return;
+    const remaining = invoices.filter((i) => i.id !== id);
+    setInvoices(remaining);
+    let nextActiveId: string | null = draftInvoice.id;
+    if (draftInvoice.id === id) {
+      if (remaining.length > 0) {
+        setDraftInvoice(remaining[0]);
+        nextActiveId = remaining[0].id;
+      } else {
+        const blank = createBlankInvoice([], company.state, company.stateCode);
+        setDraftInvoice(blank);
+        nextActiveId = null;
+      }
+      setHasUnsavedChanges(false);
+    }
+
+    try {
+      await deleteInvoiceDoc(user.uid, id);
+      if (draftInvoice.id === id) {
+        await saveActiveInvoiceIdDoc(user.uid, nextActiveId);
+      }
+      setSyncError('');
+      showToast('Bill deleted from Cloud Firestore');
+    } catch (err) {
+      setSyncError(
+        err instanceof Error ? err.message : 'Failed to delete bill from Cloud Firestore.'
+      );
+    }
+  };
+
+  const handleSaveCustomer = async (customer: Customer) => {
+    if (!user) return;
     setCustomers((prev) => {
       const idx = prev.findIndex((c) => c.id === customer.id);
       if (idx >= 0) {
@@ -173,10 +408,28 @@ export default function App() {
       }
       return [customer, ...prev];
     });
+
+    try {
+      await saveCustomerDoc(user.uid, customer);
+      setSyncError('');
+    } catch (err) {
+      setSyncError(
+        err instanceof Error ? err.message : 'Failed to save customer to Cloud Firestore.'
+      );
+    }
   };
 
-  const handleDeleteCustomer = (id: string) => {
+  const handleDeleteCustomer = async (id: string) => {
+    if (!user) return;
     setCustomers((prev) => prev.filter((c) => c.id !== id));
+    try {
+      await deleteCustomerDoc(user.uid, id);
+      setSyncError('');
+    } catch (err) {
+      setSyncError(
+        err instanceof Error ? err.message : 'Failed to delete customer from Cloud Firestore.'
+      );
+    }
   };
 
   const handleSaveBuyerAsCustomer = (inv: Invoice) => {
@@ -206,7 +459,7 @@ export default function App() {
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
-    handleSaveCustomer(custRecord);
+    void handleSaveCustomer(custRecord);
     setDraftInvoice((prev) => ({ ...prev, customerId: custRecord.id }));
   };
 
@@ -240,6 +493,31 @@ export default function App() {
     setMobileStudioPane('editor');
   };
 
+  const handleSaveCompany = async (next: CompanyProfile) => {
+    if (!user) return;
+    setCompany(next);
+    await saveCompanyProfileDoc(user.uid, next);
+    setSyncError('');
+  };
+
+  const handlePrintConfigChange = (next: PrintConfig) => {
+    setPrintConfig(next);
+    if (!user) return;
+    if (configSaveTimerRef.current !== null) {
+      window.clearTimeout(configSaveTimerRef.current);
+    }
+    configSaveTimerRef.current = window.setTimeout(() => {
+      configSaveTimerRef.current = null;
+      void savePrintConfigDoc(user.uid, next).catch((err) => {
+        setSyncError(
+          err instanceof Error
+            ? err.message
+            : 'Failed to sync Print Configuration to Cloud Firestore.'
+        );
+      });
+    }, 350);
+  };
+
   const handleDownloadPdf = (inv: Invoice) => {
     generateTallyA4Pdf(inv, company, printConfig);
     showToast(`Exported ${inv.voucherNo}.pdf`);
@@ -255,7 +533,8 @@ export default function App() {
     }
   };
 
-  const handleImportBackup = (payload: FullBackupPayload) => {
+  const handleImportBackup = async (payload: FullBackupPayload) => {
+    if (!user) return;
     setCompany(payload.company);
     setPrintConfig(payload.printConfig);
     setCustomers(payload.customers);
@@ -263,7 +542,75 @@ export default function App() {
     if (payload.invoices.length > 0) {
       setDraftInvoice(payload.invoices[0]);
     }
+    setHasUnsavedChanges(false);
+    await importFullBackupToFirestore(user.uid, payload);
+    setSyncError('');
+    showToast('Backup restored to Cloud Firestore');
   };
+
+  const handleMigrateLegacyLocal = async () => {
+    if (!user || !unmigratedLegacyBackup) return;
+    setMigratingLegacy(true);
+    try {
+      await mergeLegacyLocalBackupToFirestore(user.uid, unmigratedLegacyBackup);
+      setLegacyRefreshTick((t) => t + 1);
+      setSyncError('');
+      showToast('Local browser bills & customers merged into Cloud Firestore');
+    } catch (err) {
+      setSyncError(
+        err instanceof Error
+          ? err.message
+          : 'Could not migrate local browser records to Cloud Firestore.'
+      );
+    } finally {
+      setMigratingLegacy(false);
+    }
+  };
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-slate-100/80 flex items-center justify-center px-4">
+        <div className="inline-flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-5 py-3.5 text-sm font-medium text-slate-700 shadow-xs">
+          <Loader2 className="h-4 w-4 animate-spin text-blue-700" aria-hidden="true" />
+          <span>Connecting to Firebase...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <AuthGate
+        onSignIn={handleGoogleSignIn}
+        signingIn={signingIn}
+        errorMessage={authError}
+        legacyLocalBackup={signedOutLegacyBackup}
+      />
+    );
+  }
+
+  if (!cloudReady) {
+    return (
+      <div className="min-h-screen bg-slate-100/80 flex items-center justify-center px-4">
+        <div className="inline-flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-5 py-3.5 text-sm font-medium text-slate-700 shadow-xs">
+          <Loader2 className="h-4 w-4 animate-spin text-blue-700" aria-hidden="true" />
+          <span>Loading your Cloud Firestore billing workspace...</span>
+        </div>
+      </div>
+    );
+  }
+
+  const topBarSyncLabel = syncMeta.hasPendingWrites
+    ? 'Syncing...'
+    : syncMeta.fromCache
+    ? 'Offline Cache'
+    : 'Firestore Live';
+
+  const registerSyncLabel = syncMeta.hasPendingWrites
+    ? 'Syncing changes to Cloud Firestore (billapp-44b92)...'
+    : syncMeta.fromCache
+    ? 'Viewing offline Firestore cache (billapp-44b92)'
+    : 'Synced to Cloud Firestore (billapp-44b92)';
 
   const isCurrentSaved = invoices.some((i) => i.id === draftInvoice.id);
 
@@ -278,7 +625,23 @@ export default function App() {
         onNewInvoice={handleNewInvoice}
         savedBillsCount={invoices.length}
         customersCount={customers.length}
+        userEmail={user.email || ''}
+        userName={user.displayName}
+        syncStatusLabel={topBarSyncLabel}
+        onSignOut={() => void handleSignOut()}
       />
+
+      {syncError && (
+        <div
+          role="alert"
+          className="no-print mx-auto max-w-[1440px] px-4 sm:px-6 pt-3"
+        >
+          <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{syncError}</span>
+          </div>
+        </div>
+      )}
 
       {activeView === 'studio' && (
         <main className="mx-auto max-w-[1440px]">
@@ -346,7 +709,7 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={handleSaveCurrentBill}
+                onClick={() => void handleSaveCurrentBill()}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-900 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
               >
                 <Save className="h-3.5 w-3.5" aria-hidden="true" />
@@ -436,9 +799,13 @@ export default function App() {
             company={company}
             customers={customers}
             config={printConfig}
+            syncStatusLabel={registerSyncLabel}
+            legacyLocalBackup={unmigratedLegacyBackup}
+            migratingLegacy={migratingLegacy}
+            onMigrateLegacyLocal={handleMigrateLegacyLocal}
             onLoadInvoice={handleLoadInvoice}
-            onDuplicateInvoice={handleDuplicateInvoice}
-            onDeleteInvoice={handleDeleteInvoice}
+            onDuplicateInvoice={(inv) => void handleDuplicateInvoice(inv)}
+            onDeleteInvoice={(id) => void handleDeleteInvoice(id)}
             onDownloadPdf={handleDownloadPdf}
             onPrintInvoice={handlePrintInvoice}
             onImportBackup={handleImportBackup}
@@ -451,8 +818,8 @@ export default function App() {
         <main className="no-print">
           <CustomersView
             customers={customers}
-            onSaveCustomer={handleSaveCustomer}
-            onDeleteCustomer={handleDeleteCustomer}
+            onSaveCustomer={(c) => void handleSaveCustomer(c)}
+            onDeleteCustomer={(id) => void handleDeleteCustomer(id)}
             onBillCustomer={handleBillCustomer}
           />
         </main>
@@ -460,14 +827,14 @@ export default function App() {
 
       {activeView === 'company' && (
         <main className="no-print">
-          <CompanyProfileView company={company} onSave={setCompany} />
+          <CompanyProfileView company={company} onSave={handleSaveCompany} />
         </main>
       )}
 
       <PrintConfigDrawer
         isOpen={isConfigOpen}
         config={printConfig}
-        onChange={setPrintConfig}
+        onChange={handlePrintConfigChange}
         onClose={() => setIsConfigOpen(false)}
       />
     </div>

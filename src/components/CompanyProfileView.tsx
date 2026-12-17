@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Upload } from 'lucide-react';
 import {
   extractStateCodeFromGstin,
@@ -9,12 +9,20 @@ import type { CompanyProfile } from '../types/billing';
 
 interface CompanyProfileViewProps {
   company: CompanyProfile;
-  onSave: (next: CompanyProfile) => void;
+  onSave: (next: CompanyProfile) => Promise<void> | void;
 }
+
+const MAX_INLINE_IMAGE_BYTES = 400 * 1024;
 
 export function CompanyProfileView({ company, onSave }: CompanyProfileViewProps) {
   const [form, setForm] = useState<CompanyProfile>(company);
   const [savedFlag, setSavedFlag] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    setForm(company);
+  }, [company]);
 
   const handleGstinChange = (val: string) => {
     const upper = val.toUpperCase();
@@ -35,6 +43,14 @@ export function CompanyProfileView({ company, onSave }: CompanyProfileViewProps)
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > MAX_INLINE_IMAGE_BYTES) {
+      setErrorMsg(
+        'Selected image exceeds 400 KB limit for Firestore profile storage. Please use a smaller PNG/JPEG.'
+      );
+      e.target.value = '';
+      return;
+    }
+    setErrorMsg('');
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -44,16 +60,28 @@ export function CompanyProfileView({ company, onSave }: CompanyProfileViewProps)
     reader.readAsDataURL(file);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    onSave(form);
-    setSavedFlag(true);
-    setTimeout(() => setSavedFlag(false), 2500);
+    setErrorMsg('');
+    setSaving(true);
+    try {
+      await onSave(form);
+      setSavedFlag(true);
+      setTimeout(() => setSavedFlag(false), 2500);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Could not save company profile to Firebase.'
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <div className="mx-auto max-w-[1000px] px-6 py-6">
-      <form onSubmit={handleSubmit} className="space-y-5">
+      <form onSubmit={(e) => void handleSubmit(e)} className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="font-display text-2xl font-bold text-slate-900">
@@ -67,17 +95,27 @@ export function CompanyProfileView({ company, onSave }: CompanyProfileViewProps)
             {savedFlag && (
               <span className="inline-flex items-center gap-1 text-sm font-medium text-emerald-700">
                 <Check className="h-4 w-4" aria-hidden="true" />
-                Saved locally
+                Saved to Firebase
               </span>
             )}
             <button
               type="submit"
-              className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 cursor-pointer"
+              disabled={saving}
+              className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
             >
-              Save Company Profile
+              {saving ? 'Saving...' : 'Save Company Profile'}
             </button>
           </div>
         </div>
+
+        {errorMsg && (
+          <div
+            role="alert"
+            className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700"
+          >
+            {errorMsg}
+          </div>
+        )}
 
         {/* Seller Identity */}
         <section className="rounded-lg border border-slate-200 bg-white p-5 space-y-4">

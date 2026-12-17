@@ -17,9 +17,9 @@ import type {
 import { computeInvoiceTotals, formatMoney, formatTallyDate } from '../utils/calculations';
 import {
   exportBackupJson,
-  getStorageSyncSummary,
   parseBackupJson,
   type FullBackupPayload,
+  type LegacyLocalBackup,
 } from '../utils/storage';
 
 interface SavedBillsViewProps {
@@ -28,12 +28,16 @@ interface SavedBillsViewProps {
   company: CompanyProfile;
   customers: Customer[];
   config: PrintConfig;
+  syncStatusLabel?: string;
+  legacyLocalBackup?: LegacyLocalBackup | null;
+  migratingLegacy?: boolean;
+  onMigrateLegacyLocal?: () => Promise<void>;
   onLoadInvoice: (invoice: Invoice) => void;
   onDuplicateInvoice: (invoice: Invoice) => void;
   onDeleteInvoice: (id: string) => void;
   onDownloadPdf: (invoice: Invoice) => void;
   onPrintInvoice: (invoice: Invoice) => void;
-  onImportBackup: (payload: FullBackupPayload) => void;
+  onImportBackup: (payload: FullBackupPayload) => Promise<void> | void;
   onCreateNew: () => void;
 }
 
@@ -43,6 +47,10 @@ export function SavedBillsView({
   company,
   customers,
   config,
+  syncStatusLabel = 'Synced to Cloud Firestore (billapp-44b92)',
+  legacyLocalBackup,
+  migratingLegacy = false,
+  onMigrateLegacyLocal,
   onLoadInvoice,
   onDuplicateInvoice,
   onDeleteInvoice,
@@ -54,8 +62,6 @@ export function SavedBillsView({
   const [query, setQuery] = useState('');
   const [importMessage, setImportMessage] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const syncSummary = getStorageSyncSummary();
 
   const filtered = invoices.filter((inv) => {
     if (!query.trim()) return true;
@@ -93,13 +99,13 @@ export function SavedBillsView({
       if (!parsed) {
         setImportMessage('Invalid backup file format.');
       } else {
-        onImportBackup(parsed);
+        await onImportBackup(parsed);
         setImportMessage(
-          `Restored ${parsed.invoices.length} bills and ${parsed.customers.length} customers.`
+          `Restored ${parsed.invoices.length} bills and ${parsed.customers.length} customers to Cloud Firestore.`
         );
       }
     } catch {
-      setImportMessage('Could not read the selected file.');
+      setImportMessage('Could not import the selected backup to Cloud Firestore.');
     }
     e.target.value = '';
   };
@@ -113,10 +119,7 @@ export function SavedBillsView({
           </h1>
           <p className="text-sm text-slate-600 mt-1">
             {invoices.length} saved {invoices.length === 1 ? 'bill' : 'bills'} ·{' '}
-            Synced to LocalStorage &amp; Browser Cookies ({syncSummary.billsInCookies}{' '}
-            {syncSummary.billsInCookies === 1 ? 'bill' : 'bills'},{' '}
-            {syncSummary.customersInCookies}{' '}
-            {syncSummary.customersInCookies === 1 ? 'customer' : 'customers'} in cookies)
+            {syncStatusLabel}
           </p>
         </div>
 
@@ -153,6 +156,27 @@ export function SavedBillsView({
         </div>
       )}
 
+      {legacyLocalBackup && onMigrateLegacyLocal && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          <div>
+            <span className="font-semibold">Local browser data found:</span>{' '}
+            {legacyLocalBackup.invoices.length}{' '}
+            {legacyLocalBackup.invoices.length === 1 ? 'bill' : 'bills'} and{' '}
+            {legacyLocalBackup.customers.length}{' '}
+            {legacyLocalBackup.customers.length === 1 ? 'customer' : 'customers'} from before
+            Firebase sync can be merged into your Cloud Firestore database.
+          </div>
+          <button
+            type="button"
+            onClick={() => void onMigrateLegacyLocal()}
+            disabled={migratingLegacy}
+            className="rounded-lg bg-amber-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-amber-800 disabled:opacity-60 cursor-pointer"
+          >
+            {migratingLegacy ? 'Migrating...' : 'Migrate Local Data to Firebase'}
+          </button>
+        </div>
+      )}
+
       {/* Search & Summary Strip */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white p-3.5">
         <div className="relative flex-1 min-w-[240px] max-w-md">
@@ -186,7 +210,7 @@ export function SavedBillsView({
           </h2>
           <p className="text-sm text-slate-600 mt-1 max-w-md mx-auto">
             {invoices.length === 0
-              ? 'Create your first TallyPrime A4 tax invoice and save it directly to your browser storage and cookies.'
+              ? 'Create your first TallyPrime A4 tax invoice and save it directly to your Firebase Cloud Firestore database.'
               : 'Try clearing or adjusting your search query.'}
           </p>
           {invoices.length === 0 && (

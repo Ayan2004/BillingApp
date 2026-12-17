@@ -106,8 +106,8 @@ export function CustomersView({
             Customer Party Ledgers
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            {customers.length} saved {customers.length === 1 ? 'party' : 'parties'} · Saved in
-            LocalStorage &amp; Browser Cookies
+            {customers.length} saved {customers.length === 1 ? 'party' : 'parties'} · Synced to
+            Cloud Firestore
           </p>
         </div>
         <button

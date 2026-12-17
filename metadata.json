@@ -1,6 +1,6 @@
 {
   "name": "TallyBill Studio",
-  "description": "TallyPrime-style A4 Tax Invoice builder and customizable billing studio with localStorage and cookie persistence.",
+  "description": "TallyPrime-style A4 Tax Invoice builder and customizable billing studio with Firebase Cloud Firestore persistence.",
   "requestFramePermissions": [],
   "majorCapabilities": []
 }
