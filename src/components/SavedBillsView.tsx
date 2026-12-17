@@ -19,7 +19,6 @@ import {
   exportBackupJson,
   parseBackupJson,
   type FullBackupPayload,
-  type LegacyLocalBackup,
 } from '../utils/storage';
 
 interface SavedBillsViewProps {
@@ -29,9 +28,6 @@ interface SavedBillsViewProps {
   customers: Customer[];
   config: PrintConfig;
   syncStatusLabel?: string;
-  legacyLocalBackup?: LegacyLocalBackup | null;
-  migratingLegacy?: boolean;
-  onMigrateLegacyLocal?: () => Promise<void>;
   onLoadInvoice: (invoice: Invoice) => void;
   onDuplicateInvoice: (invoice: Invoice) => void;
   onDeleteInvoice: (id: string) => void;
@@ -48,9 +44,6 @@ export function SavedBillsView({
   customers,
   config,
   syncStatusLabel = 'Synced to Cloud Firestore (billapp-44b92)',
-  legacyLocalBackup,
-  migratingLegacy = false,
-  onMigrateLegacyLocal,
   onLoadInvoice,
   onDuplicateInvoice,
   onDeleteInvoice,
@@ -153,27 +146,6 @@ export function SavedBillsView({
       {importMessage && (
         <div className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm text-blue-900">
           {importMessage}
-        </div>
-      )}
-
-      {legacyLocalBackup && onMigrateLegacyLocal && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
-          <div>
-            <span className="font-semibold">Local browser data found:</span>{' '}
-            {legacyLocalBackup.invoices.length}{' '}
-            {legacyLocalBackup.invoices.length === 1 ? 'bill' : 'bills'} and{' '}
-            {legacyLocalBackup.customers.length}{' '}
-            {legacyLocalBackup.customers.length === 1 ? 'customer' : 'customers'} from before
-            Firebase sync can be merged into your Cloud Firestore database.
-          </div>
-          <button
-            type="button"
-            onClick={() => void onMigrateLegacyLocal()}
-            disabled={migratingLegacy}
-            className="rounded-lg bg-amber-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-amber-800 disabled:opacity-60 cursor-pointer"
-          >
-            {migratingLegacy ? 'Migrating...' : 'Migrate Local Data to Firebase'}
-          </button>
         </div>
       )}
 

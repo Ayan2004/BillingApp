@@ -1,18 +1,15 @@
-import { Cloud, Database, FileText, ShieldCheck } from 'lucide-react';
-import type { LegacyLocalBackup } from '../utils/storage';
+import { Cloud, Database, ShieldCheck } from 'lucide-react';
 
 interface AuthGateProps {
   onSignIn: () => Promise<void>;
   signingIn: boolean;
   errorMessage: string;
-  legacyLocalBackup: LegacyLocalBackup | null;
 }
 
 export function AuthGate({
   onSignIn,
   signingIn,
   errorMessage,
-  legacyLocalBackup,
 }: AuthGateProps) {
   return (
     <div className="min-h-screen bg-slate-100/80 flex flex-col items-center justify-center px-4 py-10">
@@ -46,22 +43,6 @@ export function AuthGate({
             </span>
           </div>
         </div>
-
-        {legacyLocalBackup && (
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900 flex items-start gap-2.5">
-            <FileText className="h-4 w-4 text-emerald-700 shrink-0 mt-0.5" aria-hidden="true" />
-            <div>
-              <div className="font-semibold">Local browser data detected</div>
-              <div className="mt-0.5">
-                {legacyLocalBackup.invoices.length}{' '}
-                {legacyLocalBackup.invoices.length === 1 ? 'bill' : 'bills'} and{' '}
-                {legacyLocalBackup.customers.length}{' '}
-                {legacyLocalBackup.customers.length === 1 ? 'customer' : 'customers'} saved in this
-                browser will migrate to your Firebase database automatically after sign-in.
-              </div>
-            </div>
-          </div>
-        )}
 
         {errorMessage && (
           <div

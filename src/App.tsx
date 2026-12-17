@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -43,7 +43,6 @@ import {
   deleteInvoiceDoc,
   ensureUserWorkspaceInitialized,
   importFullBackupToFirestore,
-  mergeLegacyLocalBackupToFirestore,
   saveActiveInvoiceIdDoc,
   saveCompanyProfileDoc,
   saveCustomerDoc,
@@ -53,11 +52,7 @@ import {
   type SyncMeta,
 } from './utils/firebaseDb';
 import { generateTallyA4Pdf } from './utils/pdfGenerator';
-import {
-  hasMarkedLocalMigration,
-  readLegacyLocalBackup,
-  type FullBackupPayload,
-} from './utils/storage';
+import type { FullBackupPayload } from './utils/storage';
 
 function formatAuthError(err: unknown): string {
   const code =
@@ -103,23 +98,12 @@ export default function App() {
   const [mobileStudioPane, setMobileStudioPane] = useState<'editor' | 'preview'>('editor');
   const [saveToast, setSaveToast] = useState('');
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
-  const [migratingLegacy, setMigratingLegacy] = useState(false);
-  const [legacyRefreshTick, setLegacyRefreshTick] = useState(0);
 
   const latestInvoicesRef = useRef<Invoice[]>([]);
   const latestCompanyRef = useRef<CompanyProfile>(DEFAULT_COMPANY_PROFILE);
   const latestActiveIdRef = useRef<string | null>(null);
   const configSaveTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-
-  const signedOutLegacyBackup = useMemo(() => readLegacyLocalBackup(), []);
-  const unmigratedLegacyBackup = useMemo(() => {
-    void legacyRefreshTick;
-    if (!user || hasMarkedLocalMigration(user.uid)) {
-      return null;
-    }
-    return readLegacyLocalBackup();
-  }, [user, legacyRefreshTick]);
 
   const showToast = (msg: string) => {
     if (toastTimerRef.current !== null) {
@@ -164,15 +148,8 @@ export default function App() {
 
     const startSync = async () => {
       try {
-        const initResult = await ensureUserWorkspaceInitialized(user.uid);
+        await ensureUserWorkspaceInitialized(user.uid);
         if (cancelled) return;
-
-        if (initResult.migratedFromLocalStorage) {
-          setLegacyRefreshTick((t) => t + 1);
-          showToast(
-            `Migrated ${initResult.migratedInvoicesCount} bills & ${initResult.migratedCustomersCount} customers to Cloud Firestore`
-          );
-        }
 
         unsubscribeData = subscribeToUserBillingData(user.uid, {
           onInvoices: (nextInvoices, meta) => {
@@ -548,25 +525,6 @@ export default function App() {
     showToast('Backup restored to Cloud Firestore');
   };
 
-  const handleMigrateLegacyLocal = async () => {
-    if (!user || !unmigratedLegacyBackup) return;
-    setMigratingLegacy(true);
-    try {
-      await mergeLegacyLocalBackupToFirestore(user.uid, unmigratedLegacyBackup);
-      setLegacyRefreshTick((t) => t + 1);
-      setSyncError('');
-      showToast('Local browser bills & customers merged into Cloud Firestore');
-    } catch (err) {
-      setSyncError(
-        err instanceof Error
-          ? err.message
-          : 'Could not migrate local browser records to Cloud Firestore.'
-      );
-    } finally {
-      setMigratingLegacy(false);
-    }
-  };
-
   if (authLoading) {
     return (
       <div className="min-h-screen bg-slate-100/80 flex items-center justify-center px-4">
@@ -584,7 +542,6 @@ export default function App() {
         onSignIn={handleGoogleSignIn}
         signingIn={signingIn}
         errorMessage={authError}
-        legacyLocalBackup={signedOutLegacyBackup}
       />
     );
   }
@@ -800,9 +757,6 @@ export default function App() {
             customers={customers}
             config={printConfig}
             syncStatusLabel={registerSyncLabel}
-            legacyLocalBackup={unmigratedLegacyBackup}
-            migratingLegacy={migratingLegacy}
-            onMigrateLegacyLocal={handleMigrateLegacyLocal}
             onLoadInvoice={handleLoadInvoice}
             onDuplicateInvoice={(inv) => void handleDuplicateInvoice(inv)}
             onDeleteInvoice={(id) => void handleDeleteInvoice(id)}

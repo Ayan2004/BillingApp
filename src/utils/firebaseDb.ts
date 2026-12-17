@@ -25,27 +25,18 @@ import {
   STARTER_CUSTOMERS,
   STARTER_INVOICES,
 } from './defaults';
-import {
-  markLocalMigrationComplete,
-  readLegacyLocalBackup,
-  type FullBackupPayload,
-  type LegacyLocalBackup,
-} from './storage';
+import type { FullBackupPayload } from './storage';
 
 const BATCH_CHUNK_SIZE = 450;
 
 export interface AppStateDoc {
   activeInvoiceId: string | null;
   initialized: boolean;
-  migratedFromLocalStorage?: boolean;
   updatedAt: string;
 }
 
 export interface WorkspaceInitResult {
-  migratedFromLocalStorage: boolean;
   seededStarterData: boolean;
-  migratedInvoicesCount: number;
-  migratedCustomersCount: number;
 }
 
 export interface SyncMeta {
@@ -115,21 +106,15 @@ function sortByRecentDesc<T extends { updatedAt?: string; createdAt?: string }>(
 }
 
 /**
- * Initializes a signed-in user's Firestore workspace once. If the cloud workspace
- * is brand new and legacy LocalStorage/cookie records exist in this browser, those
- * records are migrated automatically; otherwise starter sample records are seeded.
+ * Ensures a signed-in user's Firestore workspace is initialized. If no cloud
+ * documents exist yet, starter sample records are seeded directly in Firestore.
  */
 export async function ensureUserWorkspaceInitialized(
   uid: string
 ): Promise<WorkspaceInitResult> {
   const stateSnap = await getDoc(appStateDoc(uid));
   if (stateSnap.exists() && stateSnap.data()?.initialized === true) {
-    return {
-      migratedFromLocalStorage: false,
-      seededStarterData: false,
-      migratedInvoicesCount: 0,
-      migratedCustomersCount: 0,
-    };
+    return { seededStarterData: false };
   }
 
   const [invProbe, custProbe, compSnap] = await Promise.all([
@@ -148,47 +133,10 @@ export async function ensureUserWorkspaceInitialized(
       } satisfies AppStateDoc,
       { merge: true }
     );
-    return {
-      migratedFromLocalStorage: false,
-      seededStarterData: false,
-      migratedInvoicesCount: 0,
-      migratedCustomersCount: 0,
-    };
+    return { seededStarterData: false };
   }
 
   const now = new Date().toISOString();
-  const legacy = readLegacyLocalBackup();
-
-  if (legacy) {
-    const ops: BatchOp[] = [];
-    for (const inv of legacy.invoices) {
-      ops.push((b) => b.set(invoiceDoc(uid, inv.id), inv));
-    }
-    for (const cust of legacy.customers) {
-      ops.push((b) => b.set(customerDoc(uid, cust.id), cust));
-    }
-    ops.push((b) => b.set(companyDoc(uid), legacy.company));
-    ops.push((b) => b.set(printConfigDoc(uid), legacy.printConfig));
-    ops.push((b) =>
-      b.set(appStateDoc(uid), {
-        activeInvoiceId: legacy.activeInvoiceId ?? legacy.invoices[0]?.id ?? null,
-        initialized: true,
-        migratedFromLocalStorage: true,
-        updatedAt: now,
-      } satisfies AppStateDoc)
-    );
-
-    await commitBatchedOps(ops);
-    markLocalMigrationComplete(uid);
-
-    return {
-      migratedFromLocalStorage: true,
-      seededStarterData: false,
-      migratedInvoicesCount: legacy.invoices.length,
-      migratedCustomersCount: legacy.customers.length,
-    };
-  }
-
   const starterOps: BatchOp[] = [];
   for (const inv of STARTER_INVOICES) {
     starterOps.push((b) => b.set(invoiceDoc(uid, inv.id), inv));
@@ -202,55 +150,12 @@ export async function ensureUserWorkspaceInitialized(
     b.set(appStateDoc(uid), {
       activeInvoiceId: STARTER_INVOICES[0]?.id ?? null,
       initialized: true,
-      migratedFromLocalStorage: false,
       updatedAt: now,
     } satisfies AppStateDoc)
   );
 
   await commitBatchedOps(starterOps);
-
-  return {
-    migratedFromLocalStorage: false,
-    seededStarterData: true,
-    migratedInvoicesCount: 0,
-    migratedCustomersCount: 0,
-  };
-}
-
-/**
- * Merges legacy LocalStorage/cookie data from the current browser into an already-initialized
- * Firestore workspace without deleting existing cloud documents.
- */
-export async function mergeLegacyLocalBackupToFirestore(
-  uid: string,
-  legacy: LegacyLocalBackup
-): Promise<void> {
-  const now = new Date().toISOString();
-  const ops: BatchOp[] = [];
-
-  for (const inv of legacy.invoices) {
-    ops.push((b) => b.set(invoiceDoc(uid, inv.id), inv, { merge: true }));
-  }
-  for (const cust of legacy.customers) {
-    ops.push((b) => b.set(customerDoc(uid, cust.id), cust, { merge: true }));
-  }
-  ops.push((b) => b.set(companyDoc(uid), legacy.company, { merge: true }));
-  ops.push((b) => b.set(printConfigDoc(uid), legacy.printConfig, { merge: true }));
-  ops.push((b) =>
-    b.set(
-      appStateDoc(uid),
-      {
-        activeInvoiceId: legacy.activeInvoiceId ?? legacy.invoices[0]?.id ?? null,
-        initialized: true,
-        migratedFromLocalStorage: true,
-        updatedAt: now,
-      } satisfies AppStateDoc,
-      { merge: true }
-    )
-  );
-
-  await commitBatchedOps(ops);
-  markLocalMigrationComplete(uid);
+  return { seededStarterData: true };
 }
 
 /**
